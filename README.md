@@ -9,7 +9,7 @@ block-diffusion LLMs. All B tokens of a block share one KV subset per layer and 
 At the first denoising step of every block, when the block is still all `[MASK]`, MAGE runs
 one exact attention pass and keeps the top-k prefix KV entries that the block's queries
 attend to. The remaining steps of the block attend only to those k entries and the block
-itself.
+itself, reducing attention work over long prefixes.
 
 <p align="center">
   <img src="assets/mage-overview.png" alt="MAGE: exact selection at Step 1, sparse denoising at Steps 2 to T" width="100%">
@@ -21,6 +21,16 @@ block-diffusion model that SGLang serves with the FlashInfer attention backend c
 
 ## Installation
 
+The repository provides the Docker environment below. See [Tested models](#tested-models) for the test GPU and tensor parallelism.
+
+| Component | Version |
+|---|---|
+| Dockerfile | [`sglang/docker/Dockerfile`](sglang/docker/Dockerfile) |
+| OS | Ubuntu 24.04 |
+| Python | 3.12 |
+| CUDA | 13.0.3 |
+| Libraries | SGLang 0.5.23, PyTorch 2.14.1, FlashInfer 0.7.2 (CUDA 13) |
+
 Install the SGLang in this repository from source, as in the
 [SGLang installation guide](https://docs.sglang.io/docs/get-started/install):
 
@@ -31,7 +41,7 @@ pip install --upgrade pip
 pip install -e "python"
 ```
 
-SGLang v0.5.23 requires PyTorch 2.14 with CUDA 13. If the build asks for a Rust toolchain,
+For source builds, use PyTorch 2.14 with CUDA 13. If the build asks for a Rust toolchain,
 install one, or skip the optional Rust extensions with `SGLANG_BUILD_RUST_EXTS=none`.
 
 ## Usage
@@ -98,6 +108,25 @@ scheduling (on by default) and CUDA graphs.
 
 Tested on one NVIDIA RTX PRO 6000 Blackwell GPU with tensor parallelism 1.
 
+## Results
+
+- **Accuracy** Mean over six [LongBench](https://github.com/THUDM/LongBench) tasks using F1, ROUGE-L, or EditSim, with `k=512`. Needle-in-a-Haystack measures string retrieval accuracy.
+- **Speed** Exact-attention time per output block divided by MAGE time. One NVIDIA H100, 32K, 64K, and 128K context lengths, `k=1024`, 32 steps per block, and the median of 30 runs. Batch size unreported.
+- **Settings** Block size 32, confidence threshold 0.95, and exact attention in the first two layers. The speed tests use NTK-based RoPE extrapolation at 64K and 128K.
+
+| Model | LongBench exact attention | LongBench MAGE (k=512) | 128K speedup (k=1024) |
+|---|---:|---:|---:|
+| SDAR-8B-Chat | 47.14 | 46.27 | 6.82× |
+| Fast-dLLM v2 7B | 42.36 | 41.38 | 5.86× |
+| LLaDA 2.0 mini | 50.13 | 49.85 | 3.67× |
+
+Results are from Table 2 and Figure 6 of the paper linked above.
+
+### Limitations
+
+- Speedups are smaller at shorter context lengths.
+- MAGE reduces KV reads while retaining the full KV cache. Offloading or compression could reduce GPU memory use.
+
 ## Implementation notes
 
 - **Step 1 (selection).** The main stream runs exact FlashInfer attention. Its prefix pass
@@ -113,9 +142,14 @@ Tested on one NVIDIA RTX PRO 6000 Blackwell GPU with tensor parallelism 1.
 - Each scheduling case (all requests starting a block, some starting a block, prompt
   blocks, sparse steps) is captured as its own CUDA graph.
 
-The MAGE code is in [`sglang/python/sglang/srt/dllm/mage/`](sglang/python/sglang/srt/dllm/mage/)
-and [`sglang/python/sglang/srt/dllm/algorithm/mage.py`](sglang/python/sglang/srt/dllm/algorithm/mage.py).
+The [MAGE decoding algorithm](sglang/python/sglang/srt/dllm/algorithm/mage.py) controls when KV selection
+and sparse attention run. The [MAGE implementation directory](sglang/python/sglang/srt/dllm/mage/)
+contains the attention dispatcher and the KV selection and sparse attention kernels.
 The second commit of this repository holds every change to SGLang v0.5.23.
+
+## Acknowledgment
+
+> This work was partly supported by Institute of Information & communications Technology Planning & Evaluation (IITP) grant funded by the Korea government (MSIT) (No. RS-2026-25524173, Ultra-Long-Term Hierarchical Memory and Reasoning Architecture for Next-Generation Omnimodal Agents).
 
 ## Citation
 
